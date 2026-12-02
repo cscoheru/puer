@@ -5,7 +5,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { scoreCandidate, rankCandidates, SCORE_THRESHOLD, type ScoringInput } from "./scoring.ts";
+import { scoreCandidate, rankCandidates, teaCoverageBonus, SCORE_THRESHOLD, type ScoringInput } from "./scoring.ts";
 
 const NO_RECENT = { recentAutoDraftTeaId: null };
 
@@ -74,6 +74,15 @@ test("subjective scoring fields do NOT participate (no input for them)", () => {
   // construction. A note's taste score cannot influence selection.
   const s = scoreCandidate(base({ content: text(800) }), NO_RECENT);
   assert.equal(s.score, 3); // only the content band
+});
+
+test("tea coverage bonus: 0 for a lone note, +1 from 2 notes, +2 from 5", () => {
+  assert.equal(teaCoverageBonus(0), 0);
+  assert.equal(teaCoverageBonus(1), 0);
+  assert.equal(teaCoverageBonus(2), 1);
+  assert.equal(teaCoverageBonus(4), 1);
+  assert.equal(teaCoverageBonus(5), 2);
+  assert.equal(teaCoverageBonus(20), 2);
 });
 
 test("rankCandidates: score DESC, then createdAt DESC, then id ASC", () => {

@@ -87,6 +87,11 @@ const USER_ID = "testrunneruser0001";
 const NOTE_ID = "testrunnernote0001"; // 20 chars, matches /^[a-z0-9]{16,}$/
 const TEA_ID = "testrunnertea00001";
 const BOARD_ID = "testrunnerboard01";
+// R32: a second author + their own tea, to prove the candidate query no longer
+// filters by the note's author (nothing here is the "configured" author).
+const OTHER_USER_ID = "testrunneruser0002";
+const OTHER_NOTE_ID = "testrunnernote0002";
+const OTHER_TEA_ID = "testrunnertea00002";
 
 // ~320 codepoints → contentLengthScore 3, comfortably over SCORE_THRESHOLD (2).
 const LONG_CONTENT =
@@ -99,7 +104,6 @@ const MEDIUM_CONTENT =
 
 function config(over: Partial<RunnerConfig> = {}): RunnerConfig {
   return {
-    authorId: USER_ID,
     noteIds: new Set([NOTE_ID]),
     boardId: BOARD_ID,
     limit: 1,
@@ -154,6 +158,25 @@ before(async () => {
     },
     update: {},
   });
+  // Second author (R32 multi-author test) + a tea only that test uses, so a
+  // dirty test DB cannot pre-cover it. createdBy=USER_ID lets after() clean it.
+  await P.user.upsert({
+    where: { id: OTHER_USER_ID },
+    create: { id: OTHER_USER_ID, username: "testrunner2", email: "testrunner2@puer.local" },
+    update: {},
+  });
+  await P.tea.upsert({
+    where: { id: OTHER_TEA_ID },
+    create: {
+      id: OTHER_TEA_ID,
+      name: "测试茶二",
+      brand: "测试品牌",
+      year: 2023,
+      type: "raw",
+      createdBy: USER_ID,
+    },
+    update: {},
+  });
   await P.board.upsert({
     where: { id: BOARD_ID },
     create: { id: BOARD_ID, name: "测试版块", slug: "testrunner" },
@@ -169,6 +192,9 @@ beforeEach(async () => {
     where: { id: { startsWith: "tasting-draft_" }, authorId: USER_ID },
   });
   await P.tastingNote.deleteMany({ where: { authorId: USER_ID } });
+  // R32 second author: drafts get a RANDOM author, so delete by exact id.
+  await P.article.deleteMany({ where: { id: "tasting-draft_" + OTHER_NOTE_ID } });
+  await P.tastingNote.deleteMany({ where: { authorId: OTHER_USER_ID } });
 });
 
 after(async () => {
@@ -178,10 +204,12 @@ after(async () => {
   await P.article.deleteMany({
     where: { id: { startsWith: "tasting-draft_" }, authorId: USER_ID },
   });
+  await P.article.deleteMany({ where: { id: "tasting-draft_" + OTHER_NOTE_ID } });
   await P.tastingNote.deleteMany({ where: { authorId: USER_ID } });
+  await P.tastingNote.deleteMany({ where: { authorId: OTHER_USER_ID } });
   await P.tea.deleteMany({ where: { createdBy: USER_ID } });
   await P.board.deleteMany({ where: { id: BOARD_ID } });
-  await P.user.deleteMany({ where: { id: USER_ID } });
+  await P.user.deleteMany({ where: { id: { in: [USER_ID, OTHER_USER_ID] } } });
   await P.$disconnect();
 });
 
@@ -204,6 +232,30 @@ test("create-once: an eligible note becomes exactly one draft with the determini
   assert.equal(art!.teaId, TEA_ID);
   // Trust contract: no tastingScores written by the runner.
   assert.equal(art!.tastingScores, null);
+});
+
+test("R32: a note authored by a NON-configured user is eligible (no author filter)", { skip: SKIP }, async () => {
+  // The whole point of R32: selection searches the whole 品茶记 corpus, so the
+  // candidate query must not require the note's author to match anything. This
+  // note belongs to OTHER_USER_ID and its tea to OTHER_TEA_ID — neither is the
+  // fixture "configured" identity used by every other test.
+  const P = db();
+  await P.tastingNote.create({
+    data: {
+      id: OTHER_NOTE_ID,
+      title: "另一位作者的品鉴笔记",
+      content: LONG_CONTENT,
+      source: "manual",
+      teaId: OTHER_TEA_ID,
+      authorId: OTHER_USER_ID,
+    },
+  });
+  const res = await runTeaDraftRunner({
+    prisma: P,
+    config: config({ noteIds: new Set([OTHER_NOTE_ID]), dailyCap: 5 }),
+  });
+  assert.equal(res.status, "ok");
+  assert.deepEqual(res.created, ["tasting-draft_" + OTHER_NOTE_ID]);
 });
 
 test("unreviewed gate: a second run while a draft exists is skipped, never a second draft", { skip: SKIP }, async () => {

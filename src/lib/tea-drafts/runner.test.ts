@@ -67,7 +67,6 @@ function factsOk(): CandidateFacts {
 
 function cfg(over: Partial<RunnerConfig> = {}): RunnerConfig {
   return {
-    authorId: AUTHOR,
     noteIds: new Set([ID_A]),
     boardId: BOARD,
     limit: 1,
@@ -253,6 +252,29 @@ test("same-batch dedup and the rank cap are independent", () => {
   const byId = new Map(res.rejected.map((r) => [r.id, r.reason]));
   assert.equal(byId.get(ID_C), "tea_already_covered");
   assert.equal(byId.get("cjld2cjxh0003qzrmn831i7rn2"), "rank_cap");
+});
+
+// ── R32: whole-corpus ranking ───────────────────────────────────────────
+
+test("R32: a tea with a richer 品茶记 record outranks an equally scored newer note", () => {
+  // Same LONG_CONTENT → same quality score. The tea covered by 5 tasting notes
+  // gets +2 and wins even though its note is older, which is the whole point of
+  // searching the corpus instead of following recency.
+  const plain = nn({ id: ID_B, createdAt: 2000, teaId: "tea-plain", teaNoteCount: 1 });
+  const rich = nn({ id: ID_C, createdAt: 1000, teaId: "tea-rich", teaNoteCount: 5 });
+  const res = run([plain, rich], cfg({ noteIds: new Set([ID_B, ID_C]), limit: 1 }));
+  assert.equal(res.selected.length, 1);
+  assert.equal(res.selected[0].id, "tasting-draft_" + ID_C);
+  assert.equal(res.rejected[0].id, ID_B);
+  assert.equal(res.rejected[0].reason, "rank_cap");
+});
+
+test("R32: tea coverage never rescues a below-threshold note", () => {
+  // 20 notes on the tea is a ranking bonus only; the quality threshold still
+  // rejects a thin note, so a well-documented tea cannot smuggle one in.
+  const res = run([nn({ content: MEDIUM_CONTENT, teaNoteCount: 20 })], cfg());
+  assert.equal(res.selected.length, 0);
+  assert.equal(res.rejected[0].reason, "below_score_threshold");
 });
 
 // ── tea-name injection into the title ───────────────────────────────────

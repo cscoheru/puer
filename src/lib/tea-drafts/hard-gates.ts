@@ -3,23 +3,21 @@
  *
  * A note is selected ONLY if it passes EVERY gate. Any miss → a structured
  * rejection reason and zero drafts (no random fallback). This is where the
- * "trustworthy source" guarantee starts: only the configured author's own
- * manually-entered OR imported (evernote) notes, with enough real content, and
- * no repost/aggregation boilerplate, may become a draft.
+ * "trustworthy source" guarantee starts: R32 searches the whole 品茶记 corpus
+ * (every author), but only manually-entered OR imported (evernote) notes with
+ * enough real content and no repost/aggregation boilerplate may become a draft.
  *
- * Pure: the two facts that need the DB (author exists & not banned; a draft
- * with the deterministic id already exists) are pre-fetched by the runner and
- * passed in via `HardGateContext`. Given the inputs, the verdict is fully
- * deterministic — safe under `node --test`.
+ * Pure: the facts that need the DB (an active user pool exists; a draft with
+ * the deterministic id already exists; the tea is already covered) are
+ * pre-fetched by the runner and passed in via `HardGateContext`. Per-note
+ * author health (banned/lapsed) is filtered in the runner's candidate query
+ * (R32), so it never reaches this module. Given the inputs, the verdict is
+ * fully deterministic — safe under `node --test`.
  */
 import { extractPlainText, codepointLength } from "./source-html.ts";
 
 /** Operator configuration (from env at runtime, injected here for purity). */
 export interface HardGateConfig {
-  /** Optional single user id to filter notes by (AUTO_TEA_DRAFT_AUTHOR_ID).
-   *  When set, only this author's notes are eligible. The draft's published
-   *  author is now randomly assigned from the active user pool (see runner). */
-  authorId?: string;
   /** Operator-curated note-id allowlist (AUTO_TEA_DRAFT_NOTE_IDS). */
   noteIds: ReadonlySet<string>;
 }
@@ -44,7 +42,6 @@ export interface HardGateResult {
 
 export type HardGateRejectionReason =
   | "source_not_manual"
-  | "author_not_configured"
   | "note_not_in_allowlist"
   | "author_inactive_or_banned"
   | "draft_already_exists"
@@ -78,7 +75,6 @@ const DISQUALIFYING_SIGNALS: readonly RegExp[] = [
 
 export interface HardGateNote {
   id: string;
-  authorId: string;
   source: string;
   title: string;
   content: string;
@@ -97,10 +93,10 @@ export function checkHardGates(
   ctx: HardGateContext,
 ): HardGateResult {
   if (!ACCEPTED_SOURCES.has(note.source)) return fail("source_not_manual");
-  // R31: authorId identity gate removed — draft author is now randomly
-  // assigned from the active user pool by the runner, not derived from the note.
-  // Empty allowlist = wildcard mode: any of the configured author's notes is
-  // eligible (the source + tea-dedup gates still bound the set).
+  // R31 removed the author-identity gate (the draft byline is a random active
+  // user, not the note's author); R32 removed the runner's author filter, so
+  // notes from the whole 品茶记 corpus arrive here. Empty allowlist = wildcard
+  // mode (the source + tea-dedup gates still bound the set).
   if (config.noteIds.size > 0 && !config.noteIds.has(note.id)) {
     return fail("note_not_in_allowlist");
   }

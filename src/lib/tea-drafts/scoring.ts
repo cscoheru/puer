@@ -61,6 +61,21 @@ function countNonEmptyBrewParams(p: ScoringInput["brewParams"]): number {
 }
 
 /**
+ * Ranking-only bonus from how many 品茶记 entries the note's tea has.
+ *
+ * Deliberately NOT part of the SCORE_THRESHOLD check (the runner applies this
+ * after the quality threshold passes): a widely documented tea makes a better
+ * draft topic, but "the tea has many notes" must never turn a too-thin note
+ * into a draft. This is what lets selection search the whole 品茶记 corpus
+ * instead of just following the newest long note.
+ */
+export function teaCoverageBonus(noteCount: number): number {
+  if (noteCount >= 5) return 2;
+  if (noteCount >= 2) return 1;
+  return 0;
+}
+
+/**
  * Score a single candidate on the fixed table. The teaId diversity penalty
  * only applies when there is a known recent auto-draft with the SAME teaId.
  */

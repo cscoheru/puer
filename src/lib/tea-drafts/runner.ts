@@ -1,6 +1,6 @@
 /**
  * Tea-draft runner — the DB-coupled orchestration that turns tasting notes
- * (filtered by the optional configured author) into reviewable drafts, with
+ * (R32: the whole 品茶记 corpus, every author) into reviewable drafts, with
  * each draft's published author randomly assigned from the active user pool.
  * Runs inside a single advisory-locked transaction.
  *
@@ -35,6 +35,7 @@ import {
 import {
   scoreCandidate,
   rankCandidates,
+  teaCoverageBonus,
   SCORE_THRESHOLD,
   type ScoringContext,
 } from "./scoring.ts";
@@ -59,8 +60,9 @@ const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
 /** Default cap on how many candidate notes to read before scoring. Bounds the
- *  query; sized to cover the full evernote corpus in wildcard mode. */
-const DEFAULT_CANDIDATE_FETCH_LIMIT = 1500;
+ *  query; sized above the whole 品茶记 corpus (R32: 1814 notes on 2026-12-02)
+ *  so the search really covers every tea, not just the newest slice. */
+const DEFAULT_CANDIDATE_FETCH_LIMIT = 3000;
 
 /** Prefix that marks an Article as an auto-generated tasting draft. Used for
  *  the unreviewed-count and daily-cap queries (prefix scan on the PK index). */
@@ -75,7 +77,8 @@ export interface RunnerConfig extends HardGateConfig, AssembleConfig {
   /** Max unreviewed (status=draft) auto-drafts that may accumulate before the
    *  runner stops creating new ones (AUTO_DRAFT_MAX_UNREVIEWED, default 10). */
   maxUnreviewed: number;
-  /** Max candidate notes to read from the DB (default 1500). */
+  /** Max candidate notes to read from the DB (default 3000, above the whole
+   *  品茶记 corpus; hitting it is reported as `candidateFetchTruncated`). */
   candidateFetchLimit: number;
 }
 
@@ -146,8 +149,8 @@ export function selectDrafts(input: {
       teaAlreadyCovered: facts.teaAlreadyCovered,
     };
     const gate = checkHardGates(
-      { id: note.id, authorId: note.authorId, source: note.source, title: note.title, content: note.content, teaId: note.teaId ?? null },
-      { authorId: config.authorId, noteIds: config.noteIds },
+      { id: note.id, source: note.source, title: note.title, content: note.content, teaId: note.teaId ?? null },
+      { noteIds: config.noteIds },
       ctx,
     );
     if (!gate.pass) {
@@ -177,11 +180,20 @@ export function selectDrafts(input: {
       rejected.push({ id: note.id, reason: "below_score_threshold" });
       continue;
     }
-    passing.push({ id: scored.id, score: scored.score, createdAt: scored.createdAt, note });
+    // Ranking-only: the tea's 品茶记 coverage never rescues a below-threshold
+    // note (checked above), it only orders notes that already qualify.
+    passing.push({
+      id: scored.id,
+      score: scored.score + teaCoverageBonus(note.teaNoteCount ?? 0),
+      createdAt: scored.createdAt,
+      note,
+    });
   }
 
   // Stable rank: score DESC, createdAt DESC, id ASC (see scoring.rankCandidates).
-  const ranked = rankCandidates(passing).map((r) => passing.find((p) => p.id === r.id)!);
+  // Map lookup, not Array.find: the corpus can be thousands of notes.
+  const passingById = new Map(passing.map((p) => [p.id, p]));
+  const ranked = rankCandidates(passing).map((r) => passingById.get(r.id)!);
 
   // Same-batch tea dedup. The historical `teaAlreadyCovered` fact is computed
   // BEFORE selection, so two notes about the same product in one run would both
@@ -254,6 +266,11 @@ export interface RunnerResult {
   alreadyExisted: string[];
   rejected: RejectedCandidate[];
   candidateCount: number;
+  /** True iff the candidate read hit `candidateFetchLimit`, i.e. older matching
+   *  notes were NOT considered this run. The fetch orders by createdAt DESC, so
+   *  a truncation silently ignores historical notes — surface it, never let it
+   *  look like "the corpus is fully covered". */
+  candidateFetchTruncated: boolean;
   dryRun: boolean;
   /** True iff a grounded rewrite actually ran this call (adaptDraft provided AND
    *  not dry-run). False on dry-run even when adaptDraft is wired. */
@@ -344,6 +361,7 @@ interface TxResult {
   alreadyExisted: string[];
   rejected: RejectedCandidate[];
   candidateCount: number;
+  candidateFetchTruncated: boolean;
 }
 
 /** Duck-typed Prisma P2002 (unique-constraint) check — avoids importing the
@@ -539,6 +557,11 @@ export async function runTeaDraftRunner(opts: {
   const { prisma, config, dryRun = false } = opts;
   const now = opts.now ?? (() => new Date());
 
+  // Explicit limits: Prisma interactive transactions default to a 5s timeout,
+  // and the R32 whole-corpus read (up to 3000 notes with Text + JSON columns,
+  // plus the coverage distinct-scan) runs inside this tx. A P2028 here aborts
+  // the entire daily run (zero drafts, only a generic cron failure), so give
+  // the read headroom instead of riding the default budget.
   const txResult = await prisma.$transaction<TxResult>(async (tx) => {
     // 1. Transaction-scoped advisory lock. A second concurrent runner (or a
     //    re-entrant cron tick) fails to acquire it and bows out immediately.
@@ -581,15 +604,18 @@ export async function runTeaDraftRunner(opts: {
     });
     const scoringCtx: ScoringContext = { recentAutoDraftTeaId: latest?.teaId ?? null };
 
-    // 5. Bounded candidate fetch. The authorId + source filters make this
-    //    selective; `take` is a hard backstop. Source accepts both curated
-    //    manual notes and imported evernote tasting notes (same author's real
-    //    reviews). The per-note allowlist still applies when non-empty.
+    // 5. Bounded candidate fetch across the WHOLE 品茶记 corpus (R32): every
+    //    author's notes are eligible, not just one configured account — the
+    //    tea range must come from all tasting notes on the site. Source accepts
+    //    curated manual notes and imported evernote reviews. `take` is a hard
+    //    cap: because the order is createdAt DESC, hitting it DOES drop older
+    //    notes (a bulk historic import falls outside the window), which is why
+    //    the result carries `candidateFetchTruncated` — the CLI must log it.
+    //    The per-note allowlist still applies when non-empty.
     const noteIds = [...config.noteIds];
     const rows = (await tx.tastingNote.findMany({
       where: {
         source: { in: ["manual", "evernote"] },
-        authorId: config.authorId,
         // R29a: 资料贴 (title 以「（资料…」开头) 是行情/考据/转载, 不是本人品鉴,
         // 不适合生成 draft, 跳过. The prefix comes from REFERENCE_TITLE_PREFIX so
         // it cannot drift from the rewrite-time marker: this used to be the literal
@@ -597,6 +623,13 @@ export async function runTeaDraftRunner(opts: {
         // and one of them (market commentary, not a tasting note) ranked first
         // among 1500 candidates and was about to be rewritten into a post.
         title: { not: { startsWith: REFERENCE_TITLE_PREFIX } },
+        // R32 widened eligibility to every author, so per-note health has to be
+        // checked here: a banned/lapsed author's note must not become a draft.
+        author: { banStatus: "active" },
+        // A draft must never point at a deleted tea (its page is gone).
+        // `needsReview` teas are deliberately NOT excluded here — that would
+        // silently narrow the corpus R32 opened up; see the report note.
+        tea: { deletedAt: null },
         ...(noteIds.length > 0 ? { id: { in: noteIds } } : {}),
       },
       orderBy: { createdAt: "desc" },
@@ -605,6 +638,10 @@ export async function runTeaDraftRunner(opts: {
     if (rows.length === 0) {
       return emptyTx("no-candidates");
     }
+    // Hitting the cap means older matching notes were silently excluded from
+    // ranking (the fetch is createdAt DESC). Surface it in the result so the
+    // CLI logs it — never let a truncated read look like full coverage.
+    const candidateFetchTruncated = rows.length >= config.candidateFetchLimit;
 
     // 6. Prefetch DB facts: active-user pool existence (R31: draft author is now
     //    randomly assigned from active users, not tied to the note author) +
@@ -651,14 +688,19 @@ export async function runTeaDraftRunner(opts: {
       teaIds.length > 0
         ? await tx.tea.findMany({
             where: { id: { in: teaIds } },
-            select: { id: true, name: true },
+            select: { id: true, name: true, tastingNoteCount: true },
           })
         : [];
     const teaNames = new Map(teaRows.map((t) => [t.id, t.name]));
+    const teaNoteCounts = new Map(teaRows.map((t) => [t.id, t.tastingNoteCount]));
 
     // 7. Pure selection (no DB). Verbatim assembly, no model.
     const candidates = rows.map((r) =>
-      normalizeTastingNote({ ...r, teaName: (r.teaId && teaNames.get(r.teaId)) || null }),
+      normalizeTastingNote({
+        ...r,
+        teaName: (r.teaId && teaNames.get(r.teaId)) || null,
+        teaNoteCount: (r.teaId && teaNoteCounts.get(r.teaId)) || 0,
+      }),
     );
     const { selected, rejected } = selectDrafts({ candidates, factsByNote, scoringCtx, config });
 
@@ -767,8 +809,9 @@ export async function runTeaDraftRunner(opts: {
       alreadyExisted,
       rejected,
       candidateCount: rows.length,
+      candidateFetchTruncated,
     };
-  });
+  }, { timeout: 30_000, maxWait: 10_000 });
 
   // Phase D: grounded rewrite runs AFTER the tx commits — no model call ever
   // holds the advisory lock or a DB connection. Each update is conditional on
@@ -796,6 +839,7 @@ export async function runTeaDraftRunner(opts: {
     alreadyExisted: txResult.alreadyExisted,
     rejected: txResult.rejected,
     candidateCount: txResult.candidateCount,
+    candidateFetchTruncated: txResult.candidateFetchTruncated,
     dryRun,
     adaptEnabled,
     adapted,
@@ -804,7 +848,15 @@ export async function runTeaDraftRunner(opts: {
 }
 
 function emptyTx(status: RunnerStatus): TxResult {
-  return { status, selected: [], createdRows: [], alreadyExisted: [], rejected: [], candidateCount: 0 };
+  return {
+    status,
+    selected: [],
+    createdRows: [],
+    alreadyExisted: [],
+    rejected: [],
+    candidateCount: 0,
+    candidateFetchTruncated: false,
+  };
 }
 
 export const RUNNER_DEFAULTS = {

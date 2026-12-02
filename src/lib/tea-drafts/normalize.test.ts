@@ -53,6 +53,11 @@ test("defaults nullable fields to null when absent", () => {
   assert.equal(n.videoUrl, null);
 });
 
+test("copies the tea's 品茶记 note count, defaulting to 0 when absent", () => {
+  assert.equal(normalizeTastingNote({ ...BASE, teaNoteCount: 7 }).teaNoteCount, 7);
+  assert.equal(normalizeTastingNote(BASE).teaNoteCount, 0);
+});
+
 test("coerces createdAt from Date / ISO string / number to epoch ms", () => {
   const date = new Date("2024-01-15T00:00:00Z");
   const iso = "2024-01-15T00:00:00Z";

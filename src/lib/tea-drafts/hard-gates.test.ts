@@ -8,7 +8,6 @@ import assert from "node:assert/strict";
 import { checkHardGates, MIN_SAFE_TEXT_CODEPOINTS, type HardGateConfig } from "./hard-gates.ts";
 
 const CONFIG: HardGateConfig = {
-  authorId: "auth-1",
   noteIds: new Set(["note-1"]),
 };
 const PASS_CTX = { activeUsersExist: true, existingDraftExists: false, teaAlreadyCovered: false };
@@ -20,7 +19,6 @@ function textOf(n: number): string {
 
 const GOOD_NOTE = {
   id: "note-1",
-  authorId: "auth-1",
   source: "manual",
   title: "标题",
   content: textOf(MIN_SAFE_TEXT_CODEPOINTS),
@@ -44,18 +42,13 @@ test("rejects unknown source", () => {
   assert.equal(r.reason, "source_not_manual");
 });
 
-test("R31: different author passes (author identity gate removed)", () => {
-  const r = checkHardGates({ ...GOOD_NOTE, authorId: "someone-else" }, CONFIG, PASS_CTX);
-  assert.equal(r.pass, true);
-});
-
 test("rejects when note id is not in a non-empty allowlist", () => {
   const r = checkHardGates({ ...GOOD_NOTE, id: "note-2" }, CONFIG, PASS_CTX);
   assert.equal(r.reason, "note_not_in_allowlist");
 });
 
 test("empty allowlist = wildcard: any note id passes", () => {
-  const wildcard: HardGateConfig = { authorId: "auth-1", noteIds: new Set() };
+  const wildcard: HardGateConfig = { noteIds: new Set() };
   const r = checkHardGates({ ...GOOD_NOTE, id: "any-note" }, wildcard, PASS_CTX);
   assert.equal(r.pass, true);
 });

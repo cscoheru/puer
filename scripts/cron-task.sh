@@ -104,7 +104,6 @@ case "$TASK" in
           -e ARK_MODEL="${ARK_MODEL_OVERRIDE:-}" \
           -e AUTO_DRAFT_PAUSED="${AUTO_DRAFT_PAUSED:-}" \
           -e AUTO_TEA_DRAFT_ADAPT="1" \
-          -e AUTO_TEA_DRAFT_AUTHOR_ID="cmpb7net1000001ocrss0o4de" \
           -e AUTO_TEA_DRAFT_BOARD_ID="169748e7-123e-40f5-b283-b016c83f9c32" \
           puer-hub-app ./node_modules/.bin/tsx scripts/auto-post.mjs --apply
         ;;

@@ -23,6 +23,13 @@ export interface NormalizedNote {
    * name), which is the signal to fall back to the note's own title.
    */
   teaName: string | null;
+  /**
+   * How many tasting notes the tea has in 品茶记 (`Tea.tastingNoteCount`).
+   * Prefetched like `teaName`; a ranking signal only — it never helps a note
+   * clear the quality threshold (see `teaCoverageBonus`). Optional so the pure
+   * test fixtures that predate the join keep their minimal shape.
+   */
+  teaNoteCount?: number;
   authorId: string;
   /** "evernote" | "manual" | "import" (DB default "evernote"). */
   source: string;
@@ -46,6 +53,8 @@ export interface TastingNoteLike {
   teaId: string;
   /** Optional — set when the caller joined/prefetched the `Tea` name. */
   teaName?: string | null;
+  /** Optional — set when the caller joined/prefetched `Tea.tastingNoteCount`. */
+  teaNoteCount?: number;
   authorId: string;
   source: string;
   brewMethod?: string | null;
@@ -74,6 +83,7 @@ export function normalizeTastingNote(note: TastingNoteLike): NormalizedNote {
     summary: note.summary ?? null,
     teaId: note.teaId,
     teaName: note.teaName ?? null,
+    teaNoteCount: note.teaNoteCount ?? 0,
     authorId: note.authorId,
     source: note.source,
     brewMethod: note.brewMethod ?? null,

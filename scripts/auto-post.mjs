@@ -4,14 +4,15 @@
  * auto-post.mjs — Trustworthy tea-draft CLI (v2).
  *
  * Replaces the old pipeline (random author/board/image shuffle + DeepSeek
- * rewrite + slideshow video → published post). The new pipeline turns the
- * CONFIGURED author's own manual tasting notes into at most one reviewable
- * `status=draft` Article per run, with every word traceable to the note. No
- * randomization, no video generation. By default no model call either; an
- * opt-in grounded rewrite (Phase D) is available via AUTO_TEA_DRAFT_ADAPT=1.
+ * rewrite + slideshow video → published post). The new pipeline turns tasting
+ * notes from the WHOLE 品茶记 corpus (R32: every author, not one configured
+ * account) into at most one reviewable `status=draft` Article per run, with
+ * every word traceable to the note. No randomization, no video generation. By
+ * default no model call either; an opt-in grounded rewrite (Phase D) is
+ * available via AUTO_TEA_DRAFT_ADAPT=1.
  *
  * It is a THIN CLI around `runTeaDraftRunner` (src/lib/tea-drafts/runner.ts):
- *   1. parse env (author / board / allowlist / caps) + argv (--apply/--dry-run)
+ *   1. parse env (board / allowlist / caps) + argv (--apply/--dry-run)
  *   2. build an injected PrismaClient (same adapter as src/lib/prisma.ts)
  *   3. call runTeaDraftRunner and print a structured report
  *
@@ -27,13 +28,14 @@
  *
  * Required env:
  *   DATABASE_URL                — Postgres connection string
- *   AUTO_TEA_DRAFT_AUTHOR_ID    — the only author whose notes may be drafted
  *   AUTO_TEA_DRAFT_BOARD_ID     — the board auto-drafts are posted to
- *   AUTO_TEA_DRAFT_NOTE_IDS     — comma-separated allowlist of TastingNote ids
  * Optional env:
+ *   AUTO_TEA_DRAFT_NOTE_IDS     — comma-separated allowlist of TastingNote ids;
+ *                                 empty/unset = wildcard over the whole corpus
  *   AUTO_DRAFT_LIMIT            — max drafts per run        (default 1)
  *   AUTO_DRAFT_DAILY_CAP        — max drafts per Shanghai day (default 1)
- *   AUTO_DRAFT_CANDIDATE_FETCH  — candidate read backstop    (default 200)
+ *   AUTO_DRAFT_CANDIDATE_FETCH  — candidate read backstop    (default 3000,
+ *                                 sized above the whole 品茶记 corpus)
  *   AUTO_TEA_DRAFT_ADAPT        — "1" enables a grounded LLM rewrite of the
  *                                 created draft's body/summary (Phase D, opt-in;
  *                                 runs AFTER the tx commits, verbatim is the
@@ -86,12 +88,11 @@ if (process.env.AUTO_DRAFT_PAUSED === "1") {
   process.exit(0);
 }
 
-const AUTHOR_ID = process.env.AUTO_TEA_DRAFT_AUTHOR_ID || undefined;
 const BOARD_ID = required("AUTO_TEA_DRAFT_BOARD_ID");
-// NOTE_IDS is optional: an empty/unset value = wildcard mode (any of the
-// configured author's manual/evernote notes is eligible). The source, author,
-// and tea-dedup gates still bound selection. Set it explicitly to restrict to a
-// curated subset.
+// NOTE_IDS is optional: an empty/unset value = wildcard mode (any qualifying
+// manual/evernote note across the whole 品茶记 corpus is eligible). The source,
+// quality, and tea-dedup gates still bound selection. Set it explicitly to
+// restrict to a curated subset.
 const noteIds = new Set(
   (process.env.AUTO_TEA_DRAFT_NOTE_IDS ?? "")
     .split(",")
@@ -100,7 +101,6 @@ const noteIds = new Set(
 );
 
 const config = {
-  authorId: AUTHOR_ID,
   noteIds,
   boardId: BOARD_ID,
   limit: intEnv("AUTO_DRAFT_LIMIT", RUNNER_DEFAULTS.limit),
@@ -145,6 +145,10 @@ function log(msg) {
 
 function report(res) {
   log(`mode=${res.dryRun ? "dry-run" : "apply"} status=${res.status} candidates=${res.candidateCount}`);
+  // A truncated read means older notes were never ranked — say so loudly; the
+  // whole point of R32 is that the corpus is searched, not the newest slice.
+  if (res.candidateFetchTruncated)
+    log(`⚠ candidate fetch hit the cap — older notes were NOT considered (raise AUTO_DRAFT_CANDIDATE_FETCH)`);
   if (res.selected.length > 0) {
     log(`selected (${res.selected.length}):`);
     for (const d of res.selected) {
@@ -175,7 +179,7 @@ function report(res) {
 
 async function main() {
   log(`=== Tea-draft runner (${DRY_RUN ? "dry-run" : "APPLY"}) ===`);
-  log(`author=${AUTHOR_ID} board=${BOARD_ID} allowlist=${noteIds.size} limit=${config.limit} dailyCap=${config.dailyCap} adapt=${adaptOn ? "on" : "off"}`);
+  log(`scope=corpus board=${BOARD_ID} allowlist=${noteIds.size} limit=${config.limit} dailyCap=${config.dailyCap} adapt=${adaptOn ? "on" : "off"}`);
 
   const prisma = makePrisma();
   try {
