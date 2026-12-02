@@ -144,8 +144,9 @@ export default function SessionRoomClient({
         method: "POST",
       });
       if (res.ok) {
+        // 接口返回的是文章对象本身，不是 { articleId }
         const data = await res.json();
-        setSessionState((prev) => ({ ...prev, publishedArticleId: data.articleId }));
+        setSessionState((prev) => ({ ...prev, publishedArticleId: data.id }));
         router.refresh();
       } else {
         const data = await res.json();

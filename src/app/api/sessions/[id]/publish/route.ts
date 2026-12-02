@@ -55,6 +55,18 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   }
   const isPublish = mod.decision === "publish";
 
+  // R33：论坛首页/版块页/论坛搜索全都只收「有版块」的帖子
+  // （`forum-feed-server.ts` 的 `boardId: { not: null }`）。这里原来不写
+  // boardId，于是「发布到论坛」的云喝茶帖发布成功、个人主页看得见，论坛首页
+  // 永远不出现 —— 静默孤儿帖。茶会帖归「茶水人生」（茶人茶事、以茶会友）；
+  // 该版被改名或删除时退到排序最前的版块，宁可归错也绝不产出无版块的帖子。
+  const board =
+    (await prisma.board.findUnique({ where: { slug: "water" }, select: { id: true } })) ??
+    (await prisma.board.findFirst({ orderBy: { sortOrder: "asc" }, select: { id: true } }));
+  if (!board) {
+    return Response.json({ error: "站点还没有任何版块，无法发布到论坛" }, { status: 409 });
+  }
+
   const article = await prisma.article.create({
     data: {
       type: "tasting",
@@ -62,6 +74,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       content,
       summary: `${session.teaName} · ${timeStr}`,
       status: isPublish ? "published" : "pending_review",
+      boardId: board.id,
       moderation: isPublish
         ? undefined
         : { decision: mod.decision, categories: mod.categories, confidence: mod.confidence, reason: mod.reason, source: mod.source },

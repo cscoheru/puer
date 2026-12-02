@@ -221,10 +221,11 @@ export default function SessionInfoCard({
           </div>
         )}
 
-        {/* Published link */}
+        {/* Published link —— R33：帖子详情在 /forum/thread/<id>，
+            不是 /forum/<slug>（后者是版块页，会把文章 id 当版块 slug → 404）。 */}
         {session.publishedArticleId && (
           <a
-            href={`/forum/${session.publishedArticleId}`}
+            href={`/forum/thread/${session.publishedArticleId}`}
             className="block text-center py-2 bg-stone-50 text-amber-700 rounded-lg text-sm hover:bg-stone-100 transition"
           >
             查看论坛帖子 →
