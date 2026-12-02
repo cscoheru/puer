@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { requireAdmin } from "@/lib/admin-auth";
 import { publishArticles } from "@/lib/article-publish";
 import { removeTastingNotesForArticles, syncTastingNoteForArticle } from "@/lib/tasting-note-sync";
+import { sanitizeHtml } from "@/lib/sanitize";
 
 export const dynamic = "force-dynamic";
 
@@ -67,7 +68,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
   if (typeof body.isPinned === "boolean") data.isPinned = body.isPinned;
   if (typeof body.isEssence === "boolean") data.isEssence = body.isEssence;
   if (typeof body.title === "string" && body.title.trim()) data.title = body.title.trim();
-  if (typeof body.content === "string") data.content = body.content;
+  if (typeof body.content === "string") data.content = sanitizeHtml(body.content);
 
   const article = await prisma.article.update({ where: { id }, data });
 

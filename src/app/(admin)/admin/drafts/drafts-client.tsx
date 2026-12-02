@@ -16,9 +16,10 @@
  * the unified transaction); archive; delete. The parent owns list refresh via
  * `onChanged`; `onClose` closes the panel.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { describeRejectedFiles, resolveUploadFile } from "@/lib/upload-mime";
 import { IMAGE_ACCEPT } from "@/lib/upload-types";
+import { sanitizeHtml } from "@/lib/sanitize";
 import RichEditor from "@/components/rich-editor";
 import { isTastingDraftId } from "@/lib/tea-drafts/id";
 import FactCheckPanel from "./fact-check-panel";
@@ -134,6 +135,13 @@ export default function DraftReviewPanel({ draft, sourceNote, onClose, onChanged
   const isTeaDraft = isTastingDraftId(draft.id);
   const draftImages = Array.isArray(draft.images) ? draft.images : [];
   const noteImages = sourceNote ? asImages(sourceNote.images) : [];
+  // 消毒结果只随正文/来源笔记变化；保存按钮、事实核对等状态变化会重渲染，
+  // 不该把整篇草稿重新扫一遍（后台草稿正文通常很长）。
+  const safeContent = useMemo(() => sanitizeHtml(content), [content]);
+  const safeSourceContent = useMemo(
+    () => sanitizeHtml(sourceNote?.content ?? ""),
+    [sourceNote],
+  );
   const hasBrew =
     !!(draft.brewMethod || draft.waterTemp || draft.teaWeight || draft.steepCount != null);
 
@@ -496,7 +504,9 @@ export default function DraftReviewPanel({ draft, sourceNote, onClose, onChanged
                 className="prose prose-stone prose-sm max-w-none bg-white border border-stone-200 rounded-lg px-4 py-3"
                 // Renders `content`, not `draft.content`: a successful rewrite
                 // swaps the body in place without re-fetching the draft.
-                dangerouslySetInnerHTML={{ __html: content || "<p class='text-stone-400'>（空）</p>" }}
+                // 草稿正文会经多个入口写库（导入、后台编辑），这里再消毒一次 ——
+                // 后台页跑在管理员会话里，一个漏网的 onerror 就是管理员级 XSS。
+                dangerouslySetInnerHTML={{ __html: safeContent || "<p class='text-stone-400'>（空）</p>" }}
               />
             )}
           </div>
@@ -523,7 +533,9 @@ export default function DraftReviewPanel({ draft, sourceNote, onClose, onChanged
               </div>
               <div
                 className="prose prose-stone prose-sm max-w-none bg-stone-100 border border-stone-200 rounded-lg px-4 py-3"
-                dangerouslySetInnerHTML={{ __html: sourceNote.content || "<p class='text-stone-400'>（空）</p>" }}
+                // 服务端 resolveSourceNote 已消毒；客户端再兜一道，避免未来新增
+                // 的 sourceNote 来源绕过服务端那道闸门。
+                dangerouslySetInnerHTML={{ __html: safeSourceContent || "<p class='text-stone-400'>（空）</p>" }}
               />
               {noteImages.length > 0 && (
                 <div className="flex flex-wrap gap-2 mt-2">

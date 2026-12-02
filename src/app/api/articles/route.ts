@@ -11,6 +11,7 @@ import { can } from "@/lib/permissions";
 import { screenContent } from "@/lib/moderation";
 import { visibleArticleWhere } from "@/lib/article-visibility";
 import { syncTastingNoteForArticle } from "@/lib/tasting-note-sync";
+import { sanitizeHtml } from "@/lib/sanitize";
 
 const articleSchema = z.object({
   type: z.enum(["article", "tasting", "discussion"]),
@@ -116,6 +117,11 @@ export async function POST(req: NextRequest) {
   const body = await req.json();
   const data = articleSchema.parse(body);
 
+  // 写入即消毒（不只靠渲染层）：正文是用户可控 HTML，任何新读取位（RSS、搜索
+  // 摘要、喂给 LLM）都可能跳过 sanitizeHtml。2026-12-02 的两条 XSS 载荷就是
+  // 直接 POST 本接口落库的，渲染层正则漏掉「收尾引号贴 onerror」后在生产执行。
+  const safeContent = sanitizeHtml(data.content);
+
   // 内容审核:敏感词命中→拒绝;AI 放行→发布;可疑/故障→送审
   const mod = await screenContent(`${data.title} ${data.content}`);
   if (mod.decision === "reject") {
@@ -126,6 +132,7 @@ export async function POST(req: NextRequest) {
   const article = await prisma.article.create({
     data: {
       ...data,
+      content: safeContent,
       authorId: session.user.id,
       // F0 来源标注：人工发帖就是 human（见 /api/boards/[slug] 的同款注释 ——
       // 不标 origin，镜像流程会跳过这条帖子，它就进不了数据层）。

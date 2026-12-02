@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { auth } from "@/lib/auth";
 import { screenContent } from "@/lib/moderation";
+import { sanitizeHtml } from "@/lib/sanitize";
 
 export const dynamic = "force-dynamic";
 
@@ -34,7 +35,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const durationStr = session.duration ? `${session.duration}分钟` : "";
   const brewInfo = [session.teaName, session.brewMethod, session.waterTemp ? `${session.waterTemp}°C` : "", session.teaWeight].filter(Boolean).join(" · ");
 
-  const content = [
+  const content = sanitizeHtml([
     `## 茶会信息`,
     ``,
     `**茶品：** ${session.teaName}`,
@@ -46,7 +47,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     ``,
     `---`,
     `[查看茶会详情](/sessions/${id})`,
-  ].filter(Boolean).join("\n");
+  ].filter(Boolean).join("\n"));
 
   // 内容审核:敏感词命中→拒绝;AI 放行→发布;可疑/故障→送审
   const mod = await screenContent(`${session.title} ${session.description || ""}`);

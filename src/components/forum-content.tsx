@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, useEffect } from "react";
+import { useRef, useState, useEffect, useMemo } from "react";
 import { sanitizeHtml } from "@/lib/sanitize";
 
 interface ForumContentProps {
@@ -12,6 +12,8 @@ interface ForumContentProps {
 export default function ForumContent({ html, className = "", maxImages }: ForumContentProps) {
   const ref = useRef<HTMLDivElement>(null);
   const [lightbox, setLightbox] = useState<string | null>(null);
+  // 消毒只跟正文有关：开灯箱等交互会重渲染这个组件，不该把整篇帖子重新扫一遍。
+  const safeHtml = useMemo(() => sanitizeHtml(html), [html]);
 
   useEffect(() => {
     const el = ref.current;
@@ -176,7 +178,7 @@ export default function ForumContent({ html, className = "", maxImages }: ForumC
       <div
         ref={ref}
         className={`prose prose-stone prose-sm md:prose-base max-w-none forum-content ${className}`}
-        dangerouslySetInnerHTML={{ __html: sanitizeHtml(html) }}
+        dangerouslySetInnerHTML={{ __html: safeHtml }}
         onClick={handleClick}
       />
 

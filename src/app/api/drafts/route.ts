@@ -5,6 +5,7 @@ import { publishArticles } from "@/lib/article-publish";
 import { removeTastingNotesForArticles } from "@/lib/tasting-note-sync";
 import { noteIdFromDraftId } from "@/lib/tea-drafts/id";
 import { sanitizeNoteHtml } from "@/lib/tea-drafts/sanitize";
+import { sanitizeHtml } from "@/lib/sanitize";
 import { planVideoSync, validateDraftImages } from "@/lib/tea-drafts/draft-media";
 import { generateSlideshowVideo } from "@/lib/slideshow-video";
 import { deepSeekAdapt, toAdaptSource } from "@/lib/tea-drafts/adapt";
@@ -388,7 +389,7 @@ export async function PUT(req: NextRequest) {
   const wantsPublish = status === "published";
   const data: Record<string, unknown> = {};
   if (title !== undefined) data.title = title;
-  if (content !== undefined) data.content = content;
+  if (typeof content === "string") data.content = sanitizeHtml(content);
   if (tags !== undefined) data.tags = tags;
   if (!wantsPublish && status !== undefined) {
     // 白名单：直接写 status 只允许归档。`rejected` 必须走 `action: "reject"`

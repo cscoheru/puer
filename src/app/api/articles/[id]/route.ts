@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { screenContent } from "@/lib/moderation";
 import { canViewArticleDetail } from "@/lib/article-visibility";
 import { removeTastingNotesForArticles, syncTastingNoteForArticle } from "@/lib/tasting-note-sync";
+import { sanitizeHtml } from "@/lib/sanitize";
 
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -65,7 +66,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
   const { title, content, images, videoUrl, visibility } = await req.json();
   const data: Record<string, unknown> = {};
   if (title?.trim()) data.title = title.trim().slice(0, 200);
-  if (content?.trim()) data.content = content.trim();
+  if (content?.trim()) data.content = sanitizeHtml(content.trim());
   if (images) data.images = images;
   if (videoUrl !== undefined) data.videoUrl = videoUrl || null;
   if (visibility === "public" || visibility === "private") data.visibility = visibility;

@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { screenContent } from "@/lib/moderation";
 import { visibleArticleWhere } from "@/lib/article-visibility";
 import { syncTastingNoteForArticle } from "@/lib/tasting-note-sync";
+import { sanitizeHtml } from "@/lib/sanitize";
 import type { Prisma } from "@/generated/prisma/client";
 
 export async function GET(req: NextRequest, { params }: { params: Promise<{ slug: string }> }) {
@@ -103,7 +104,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ slu
     data: {
       type: "discussion",
       title: title.trim().slice(0, 200),
-      content: (content || "").trim(),
+      content: sanitizeHtml((content || "").trim()),
       videoUrl: videoUrl || null,
       images: images || [],
       flair: flair || null,
