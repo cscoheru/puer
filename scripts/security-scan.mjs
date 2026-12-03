@@ -169,12 +169,21 @@ async function reportFastFirstPosts() {
   return rows.length;
 }
 
-/** 取窗口内标题/正文匹配的帖子与评论（含编辑过的行）。 */
+/**
+ * 取窗口内标题/正文匹配的帖子与评论（含编辑过的行）。
+ *
+ * 只看**公开可见**的内容（status=published）。archived / rejected / draft /
+ * pending_review 是已经处置或尚未发布的行 —— 站长「下线两帖、保留数据」之后
+ * 它们不该每天再触发一次告警（2026-12-03：那两篇 archived 攻击帖会让巡检
+ * 天天变红，真出新攻击时反而没人看）。隔离内容的命中数由
+ * `reportContainedPayloads()` 单独列一行，不丢可见性。
+ */
 async function queryWindow(like) {
   const [articles, comments] = await Promise.all([
     prisma.$queryRawUnsafe(
       `SELECT id, title, content, "createdAt" FROM articles
         WHERE GREATEST("createdAt", "updatedAt") >= $1
+          AND status = 'published'
           AND (content ILIKE $2 OR title ILIKE $2)
         ORDER BY GREATEST("createdAt", "updatedAt") DESC LIMIT 50`,
       since,
@@ -182,13 +191,56 @@ async function queryWindow(like) {
     ),
     prisma.$queryRawUnsafe(
       `SELECT id, "articleId", content, "createdAt" FROM comments
-        WHERE GREATEST("createdAt", "updatedAt") >= $1 AND content ILIKE $2
+        WHERE GREATEST("createdAt", "updatedAt") >= $1
+          AND status = 'published'
+          AND content ILIKE $2
         ORDER BY GREATEST("createdAt", "updatedAt") DESC LIMIT 50`,
       since,
       like,
     ),
   ]);
   return { articles, comments };
+}
+
+/**
+ * 非公开（已下线/未发布）内容里的载荷命中数：只计数，不告警。
+ * 数字仍要露出来 —— 静默丢掉等于「不知道库里还有多少旧载荷」。
+ */
+async function reportContainedPayloads() {
+  const seen = new Set();
+  for (const pattern of [...MARKUP_PATTERNS, ...TEXT_PATTERNS]) {
+    const like = `%${pattern}%`;
+    const [articles, comments] = await Promise.all([
+      prisma.$queryRawUnsafe(
+        `SELECT id, title, content FROM articles
+          WHERE GREATEST("createdAt", "updatedAt") >= $1
+            AND status <> 'published'
+            AND (content ILIKE $2 OR title ILIKE $2)
+          LIMIT 200`,
+        since,
+        like,
+      ),
+      prisma.$queryRawUnsafe(
+        `SELECT id, content FROM comments
+          WHERE GREATEST("createdAt", "updatedAt") >= $1
+            AND status <> 'published'
+            AND content ILIKE $2
+          LIMIT 200`,
+        since,
+        like,
+      ),
+    ]);
+    for (const a of articles) {
+      if (assessMarkupRisk(`${a.title}\n${a.content}`).risky) seen.add(`a:${a.id}`);
+    }
+    for (const c of comments) {
+      if (assessMarkupRisk(c.content).risky) seen.add(`c:${c.id}`);
+    }
+  }
+  if (seen.size > 0) {
+    line(`  （已隔离的非公开内容另有 ${seen.size} 条命中，不计入告警）`);
+  }
+  return seen.size;
 }
 
 async function reportResidualPayloads() {
@@ -227,6 +279,9 @@ async function reportResidualPayloads() {
     report(pattern, articles, comments, "（纯文本标记，需人工复核）");
   }
 
+  // 非公开内容单独计数（不告警、不静默）。
+  await reportContainedPayloads();
+
   if (hits === 0) line("  无（写入侧消毒生效）");
   return hits;
 }
@@ -244,11 +299,14 @@ async function reportLegacyMarkup() {
   const coarse = `(content ~* '(on[a-z]+[[:space:]]*=|javascript:|<script)')`;
   let riskyArticles = 0;
   let riskyComments = 0;
+  // 已下线/未发布的历史内容单独计数：它们是「保留的数据」，不是待处置项，
+  // 不参与历史扫描的告警（否则 archived 攻击帖每周都会出现一次）。
+  let contained = 0;
 
   let articleCursor = "";
   for (;;) {
     const rows = await prisma.$queryRawUnsafe(
-      `SELECT id, title, content FROM articles
+      `SELECT id, title, content, status FROM articles
         WHERE ${coarse} AND id > $1
         ORDER BY id LIMIT 500`,
       articleCursor,
@@ -257,6 +315,10 @@ async function reportLegacyMarkup() {
     for (const r of rows) {
       const risk = assessMarkupRisk(`${r.title}\n${r.content}`);
       if (!risk.risky) continue;
+      if (r.status !== "published") {
+        contained++;
+        continue;
+      }
       riskyArticles++;
       if (riskyArticles <= 50) line(`  ! article ${r.id} ${risk.rules.join(",")} ${String(r.title).slice(0, 80)}`);
     }
@@ -266,7 +328,7 @@ async function reportLegacyMarkup() {
   let commentCursor = "";
   for (;;) {
     const rows = await prisma.$queryRawUnsafe(
-      `SELECT id, "articleId", content FROM comments
+      `SELECT id, "articleId", content, status FROM comments
         WHERE ${coarse} AND id > $1
         ORDER BY id LIMIT 500`,
       commentCursor,
@@ -275,6 +337,10 @@ async function reportLegacyMarkup() {
     for (const r of rows) {
       const risk = assessMarkupRisk(r.content);
       if (!risk.risky) continue;
+      if (r.status !== "published") {
+        contained++;
+        continue;
+      }
       riskyComments++;
       if (riskyComments <= 50) line(`  ! comment ${r.id} article=${r.articleId ?? "-"} ${risk.rules.join(",")}`);
     }
@@ -282,6 +348,7 @@ async function reportLegacyMarkup() {
   }
 
   line(`  命中：帖子 ${riskyArticles} / 评论 ${riskyComments}（只报告，不修改）`);
+  if (contained > 0) line(`  已隔离的非公开内容另有 ${contained} 条命中（不计入告警）`);
   return riskyArticles + riskyComments;
 }
 
