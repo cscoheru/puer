@@ -59,8 +59,11 @@ function fmt(date) {
 }
 
 async function tableExists(name) {
+  // ⚠️ 必须 `::text`：`to_regclass()` 返回 regclass，Prisma 的 $queryRaw 反序列化
+  // 不了这个类型（P2010 "Failed to deserialize column of type 'regclass'"），
+  // 整次巡检会在第一步就退出 —— 而单测/本地 tsc 都发现不了（2026-12-03 生产实测）。
   const rows = await prisma.$queryRawUnsafe(
-    `SELECT to_regclass($1::text) AS reg`,
+    `SELECT to_regclass($1::text)::text AS reg`,
     `public.${name}`,
   );
   return Boolean(rows[0]?.reg);
