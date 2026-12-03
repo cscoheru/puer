@@ -1325,3 +1325,28 @@ model SiteSetting {
 
   @@map("site_settings")
 }
+
+/// 安全事件（2026-12-02 存储型 XSS 事故后的可观测层）。
+///
+/// 写入方只走 `src/lib/security-events.ts::logSecurityEvent`（失败只打日志，
+/// 绝不让安全日志拖垮业务请求）。用途：
+/// - `markup_risk`：写入的正文带事件处理器/脚本协议，已强制送审；
+/// - `admin_bulk_users`：后台一次性批量读取用户数据；
+/// - `register_cluster`：同 IP 短时间内重复注册；
+/// - `csp_report`：浏览器报告被 CSP 拦截的资源。
+///
+/// `detail` 只存判定所需的短片段（截断 300 字符），不存完整正文。
+model SecurityEvent {
+  id        String   @id @default(cuid())
+  createdAt DateTime @default(now())
+  kind      String   @db.VarChar(40)
+  severity  String   @default("warn") @db.VarChar(10) // info | warn | high
+  userId    String?  @db.VarChar(40)
+  ip        String?  @db.VarChar(45)
+  route     String?  @db.VarChar(120)
+  detail    Json?
+
+  @@index([kind, createdAt])
+  @@index([createdAt])
+  @@map("security_events")
+}

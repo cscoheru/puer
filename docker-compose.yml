@@ -113,6 +113,10 @@ services:
       # surface="feed" 的写请求返回 404 comment.feed_disabled。
       # 开：在 .env 写 FEED_INLINE_REPLIES=1 再 docker compose up -d app。
       FEED_INLINE_REPLIES: ${FEED_INLINE_REPLIES:-0}
+      # CSP（2026-12-02 XSS 事故）：默认 Report-Only（0），只收集违规不阻断。
+      # 观察一段时间确认无自伤后，在 .env 写 CSP_ENFORCE=1 并
+      # `docker compose up -d app` 才真正执行（restart 不会刷新 env）。
+      CSP_ENFORCE: ${CSP_ENFORCE:-0}
     volumes:
       - ./uploads/forum:/app/public/uploads/forum
       - ./uploads/videos:/app/public/uploads/videos

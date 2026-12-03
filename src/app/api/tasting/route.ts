@@ -2,6 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireAdmin } from "@/lib/admin-auth";
 import { generateSlideshowVideo } from "@/lib/slideshow-video";
+import { sanitizeHtml } from "@/lib/sanitize";
+import { getClientIP } from "@/lib/rate-limit";
+import { screenMarkupRisk } from "@/lib/markup-risk-screen";
 import { z } from "zod";
 
 // Slideshow generation may take ~30s; default route timeout is 10s.
@@ -37,11 +40,21 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "茶品不存在" }, { status: 400 });
   }
 
+  // 写入即消毒：茶记正文同样会进详情页/分享卡/LLM 管线，不只靠渲染层。
+  // 结构扫描扫原始输入（消毒会削掉载荷特征）；kind 区分新建与编辑。
+  const safeContent = sanitizeHtml(data.content);
+  screenMarkupRisk(`${data.title}\n${data.content}`, {
+    userId: session.user.id,
+    ip: getClientIP(req),
+    route: "/api/tasting",
+    kind: "admin_create_markup_risk",
+  });
+
   // Create note first so it persists even if video generation fails
   const note = await prisma.tastingNote.create({
     data: {
       title: data.title,
-      content: data.content,
+      content: safeContent,
       summary: data.summary,
       teaId: data.teaId,
       appearance: data.appearance,

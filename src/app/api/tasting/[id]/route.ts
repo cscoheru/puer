@@ -4,6 +4,9 @@ import { requireAdmin } from "@/lib/admin-auth";
 import { z } from "zod";
 import { planVideoSync, validateDraftImages } from "@/lib/tea-drafts/draft-media";
 import { generateSlideshowVideo } from "@/lib/slideshow-video";
+import { sanitizeHtml } from "@/lib/sanitize";
+import { getClientIP } from "@/lib/rate-limit";
+import { screenMarkupRisk } from "@/lib/markup-risk-screen";
 
 // Slideshow regeneration may take ~30s; default route timeout is 10s.
 export const maxDuration = 60;
@@ -27,7 +30,7 @@ function asImageArray(raw: unknown): string[] {
 }
 
 export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
-  const { error } = await requireAdmin();
+  const { session, error } = await requireAdmin();
   if (error) return error;
 
   const { id } = await ctx.params;
@@ -69,7 +72,17 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
 
   const data: Record<string, unknown> = {};
   if (title !== undefined) data.title = title;
-  if (content !== undefined) data.content = content;
+  if (content !== undefined) data.content = sanitizeHtml(content);
+  if (typeof data.content === "string") {
+    // 管理员编辑不阻断，但载荷样式的 markup 留痕（与 /api/tasting POST 同口径）。
+    // 扫原始输入，不扫消毒后的内容。
+    screenMarkupRisk(`${title ?? ""}\n${content ?? ""}`, {
+      userId: session.user.id,
+      ip: getClientIP(req),
+      route: `/api/tasting/${id}`,
+      kind: "admin_edit_markup_risk",
+    });
+  }
   if (nextImages !== null) data.images = nextImages;
   if (videoPlan === "clear") data.videoUrl = null;
 

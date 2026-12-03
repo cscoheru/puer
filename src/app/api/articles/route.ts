@@ -12,6 +12,8 @@ import { screenContent } from "@/lib/moderation";
 import { visibleArticleWhere } from "@/lib/article-visibility";
 import { syncTastingNoteForArticle } from "@/lib/tasting-note-sync";
 import { sanitizeHtml } from "@/lib/sanitize";
+import { screenMarkupRisk } from "@/lib/markup-risk-screen";
+import { requiresNewAccountReview } from "@/lib/new-account-gate";
 
 const articleSchema = z.object({
   type: z.enum(["article", "tasting", "discussion"]),
@@ -122,12 +124,23 @@ export async function POST(req: NextRequest) {
   // 直接 POST 本接口落库的，渲染层正则漏掉「收尾引号贴 onerror」后在生产执行。
   const safeContent = sanitizeHtml(data.content);
 
+  // 消毒之外还要**识别**：结构扫描命中事件处理器/脚本协议 → 强制送审 + 安全事件。
+  // 内容审核看语义，这类载荷的正文读起来完全正常，LLM 一定会放行。
+  const risk = screenMarkupRisk(`${data.title}\n${data.content}`, {
+    userId: session.user.id,
+    ip,
+    route: "/api/articles",
+  });
+
+  // 新账号（Lv.0 且注册 <24h）首帖一律送审：事故账号注册 5 分钟就发了载荷。
+  const newAuthor = await requiresNewAccountReview(session.user.id);
+
   // 内容审核:敏感词命中→拒绝;AI 放行→发布;可疑/故障→送审
   const mod = await screenContent(`${data.title} ${data.content}`);
   if (mod.decision === "reject") {
     return NextResponse.json({ error: "内容含违规信息,无法发布" }, { status: 400 });
   }
-  const isPublish = mod.decision === "publish";
+  const isPublish = mod.decision === "publish" && !risk.risky && !newAuthor;
 
   const article = await prisma.article.create({
     data: {
@@ -141,7 +154,15 @@ export async function POST(req: NextRequest) {
       // 内联字面量:满足 Prisma Json 字段的索引签名要求
       moderation: isPublish
         ? undefined
-        : { decision: mod.decision, categories: mod.categories, confidence: mod.confidence, reason: mod.reason, source: mod.source },
+        : {
+            decision: mod.decision,
+            categories: mod.categories,
+            confidence: mod.confidence,
+            reason: mod.reason,
+            source: mod.source,
+            markupRisk: risk.risky ? risk.rules : undefined,
+            newAccountHold: newAuthor || undefined,
+          },
     },
   });
 

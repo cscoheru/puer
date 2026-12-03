@@ -10,14 +10,14 @@
 # resolve dynamically here — replacing the fragile hardcoded 172.18.0.2 in
 # auto-post-cron.sh.
 #
-# Usage: cron-task.sh <auto-reply|auto-vote|auto-boost-new|auto-post|llm-health|ai-news-draft|rag-post|baseline-report|cellar-reminders>
+# Usage: cron-task.sh <auto-reply|auto-vote|auto-boost-new|auto-post|llm-health|ai-news-draft|rag-post|baseline-report|cellar-reminders|security-scan>
 # On failure an [ALERT] line is appended to backups/health-alerts.log
 # (same file the site-down check writes to).
 
 set -uo pipefail
 cd /opt/puer-hub
 
-TASK="${1:?usage: cron-task.sh <auto-reply|auto-vote|auto-boost-new|auto-post|llm-health|ai-news-draft|rag-post|baseline-report|cellar-reminders>}"
+TASK="${1:?usage: cron-task.sh <auto-reply|auto-vote|auto-boost-new|auto-post|llm-health|ai-news-draft|rag-post|baseline-report|cellar-reminders|security-scan>}"
 
 log_alert() {
   echo "[ALERT] $(date -Is) cron-task($TASK): $1" >> /opt/puer-hub/backups/health-alerts.log
@@ -153,6 +153,26 @@ case "$TASK" in
         export CELLAR_REMINDERS_MAX_PER_RUN="${CELLAR_REMINDERS_MAX_PER_RUN:-}"
         export CELLAR_REMINDERS_MAX_PER_USER="${CELLAR_REMINDERS_MAX_PER_USER:-}"
         run node --import tsx scripts/cellar-reminders.mjs --apply
+        ;;
+      security-scan)
+        # 每日安全巡检(2026-12-02 XSS 事故):security_events 汇总、同 IP 注册簇、
+        # 新号速发、新写入内容里的载荷特征。有高危项时脚本退出 1 → log_alert。
+        # 报告按日期落盘,便于回看「那天到底发生了什么」。
+        # 第二个参数 legacy = 全量历史内容只读扫描（每周日跑一次）。
+        OUT_DIR="/opt/puer-hub/backups/security-scan"
+        mkdir -p "$OUT_DIR"
+        SCAN_ARGS=""
+        STAMP=$(date -u +%Y%m%d)
+        if [ "${2:-}" = "legacy" ]; then
+          SCAN_ARGS="--legacy"
+          STAMP="$STAMP-legacy"
+        fi
+        if node --import tsx scripts/security-scan.mjs $SCAN_ARGS > "$OUT_DIR/$STAMP.txt" 2>&1; then
+          echo "security scan ok: $OUT_DIR/$STAMP.txt"
+        else
+          log_alert "security-scan found high-risk items (see $OUT_DIR/$STAMP.txt)"
+        fi
+        find "$OUT_DIR" -name "*.txt" -mtime +30 -delete 2>/dev/null || true
         ;;
       *)
         echo "unknown task: $TASK" >&2

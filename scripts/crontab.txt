@@ -34,6 +34,14 @@
 # 每日 00:05（UTC）快照文章浏览量
 5 0 * * * docker exec -i puer-hub-postgres psql -U puerhub -d puerhub < /opt/puer-hub/scripts/snapshot-views.sql >> /var/log/puer-auto.log 2>&1
 
+# 每日安全巡检（北京时间 11:43 = UTC 03:43）
+# security_events 汇总 / 同 IP 注册簇 / 新号速发 / 新写入内容里的载荷特征。
+# 有高危项 → cron-task.sh 写 backups/health-alerts.log；报告落 backups/security-scan/。
+43 3 * * * /opt/puer-hub/scripts/cron-task.sh security-scan >> /var/log/puer-security.log 2>&1
+
+# 每周日全量历史内容 markup 扫描（只读 dry-run；事故前落库的正文没人消毒过）
+17 4 * * 0 /opt/puer-hub/scripts/cron-task.sh security-scan legacy >> /var/log/puer-security.log 2>&1
+
 # ── 内容管线 ──────────────────────────────────────────────────────────────
 
 # 茶记草稿（每日 10:07 北京时间）

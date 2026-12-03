@@ -5,6 +5,9 @@ import { screenContent } from "@/lib/moderation";
 import { visibleArticleWhere } from "@/lib/article-visibility";
 import { syncTastingNoteForArticle } from "@/lib/tasting-note-sync";
 import { sanitizeHtml } from "@/lib/sanitize";
+import { getClientIP } from "@/lib/rate-limit";
+import { screenMarkupRisk } from "@/lib/markup-risk-screen";
+import { requiresNewAccountReview } from "@/lib/new-account-gate";
 import type { Prisma } from "@/generated/prisma/client";
 
 export async function GET(req: NextRequest, { params }: { params: Promise<{ slug: string }> }) {
@@ -97,7 +100,16 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ slu
   if (mod.decision === "reject") {
     return NextResponse.json({ error: "内容含违规信息,无法发布" }, { status: 400 });
   }
-  const isPublish = mod.decision === "publish";
+
+  // 结构扫描（事件处理器/脚本协议）+ 新账号首帖送审，口径与 /api/articles 一致。
+  const risk = screenMarkupRisk(`${title}\n${content || ""}`, {
+    userId: session.user.id,
+    ip: getClientIP(req),
+    route: `/api/boards/${slug}`,
+  });
+  const newAuthor = await requiresNewAccountReview(session.user.id);
+
+  const isPublish = mod.decision === "publish" && !risk.risky && !newAuthor;
 
   const now = new Date();
   const article = await prisma.article.create({
@@ -120,7 +132,15 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ slu
       visibility: visibility === "private" ? "private" : "public",
       moderation: isPublish
         ? undefined
-        : { decision: mod.decision, categories: mod.categories, confidence: mod.confidence, reason: mod.reason, source: mod.source },
+        : {
+            decision: mod.decision,
+            categories: mod.categories,
+            confidence: mod.confidence,
+            reason: mod.reason,
+            source: mod.source,
+            markupRisk: risk.risky ? risk.rules : undefined,
+            newAccountHold: newAuthor || undefined,
+          },
       lastRepliedAt: now,
       createdAt: now,
       updatedAt: now,

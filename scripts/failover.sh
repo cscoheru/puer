@@ -68,6 +68,11 @@ services:
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
       ARK_API_KEY: ${ARK_API_KEY:-}
       ARK_MODEL: ${ARK_MODEL:-}
+      # 安全层（2026-12-02 XSS 事故）。漏了 TURNSTILE_SECRET_KEY 注册验证码会
+      # fail-open；漏了 CSP_ENFORCE 只是保持 Report-Only（安全默认），但仍要声明
+      # 以便站长在 .env 里打开执行模式。
+      TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
+      CSP_ENFORCE: ${CSP_ENFORCE:-0}
     volumes:
       - /opt/puer-hub/uploads:/app/public/uploads:ro
     ports:

@@ -6,6 +6,8 @@ import { screenContent } from "@/lib/moderation";
 import { canViewArticleDetail } from "@/lib/article-visibility";
 import { removeTastingNotesForArticles, syncTastingNoteForArticle } from "@/lib/tasting-note-sync";
 import { sanitizeHtml } from "@/lib/sanitize";
+import { getClientIP } from "@/lib/rate-limit";
+import { screenMarkupRisk } from "@/lib/markup-risk-screen";
 
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -64,9 +66,14 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
   }
 
   const { title, content, images, videoUrl, visibility } = await req.json();
+  // 原始值（未消毒）留给结构扫描；消毒只用于落库。顺序反了就看不出载荷。
+  const rawTitle =
+    typeof title === "string" && title.trim() ? title.trim() : undefined;
+  const rawContent =
+    typeof content === "string" && content.trim() ? content.trim() : undefined;
   const data: Record<string, unknown> = {};
-  if (title?.trim()) data.title = title.trim().slice(0, 200);
-  if (content?.trim()) data.content = sanitizeHtml(content.trim());
+  if (rawTitle) data.title = rawTitle.slice(0, 200);
+  if (rawContent) data.content = sanitizeHtml(rawContent);
   if (images) data.images = images;
   if (videoUrl !== undefined) data.videoUrl = videoUrl || null;
   if (visibility === "public" || visibility === "private") data.visibility = visibility;
@@ -74,14 +81,35 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
   // 编辑后重新过审(管理员编辑免审):防"先发干净帖,再编辑成违规"
   // 有 any 编辑权的人（管理员）改内容免重审 —— 否则批量修错别字会全进待审。
   if ((data.title || data.content) && !can(session.user, "post:edit:any")) {
-    const mod = await screenContent(`${data.title ?? article.title} ${data.content ?? article.content}`);
+    // 结构扫描先于语义审核：编辑是「先发干净帖、再改成载荷」的标准绕过路径。
+    const risk = screenMarkupRisk(
+      `${rawTitle ?? article.title}\n${rawContent ?? article.content}`,
+      { userId: session.user.id, ip: getClientIP(req), route: `/api/articles/${id}` },
+    );
+    if (risk.risky) {
+      data.status = "pending_review";
+    }
+    const mod = await screenContent(`${rawTitle ?? article.title} ${rawContent ?? article.content}`);
     if (mod.decision === "reject") {
       return NextResponse.json({ error: "内容含违规信息,无法保存" }, { status: 400 });
     }
     if (mod.decision === "review") {
       data.status = "pending_review";
-      data.moderation = mod;
+      data.moderation = { ...mod, markupRisk: risk.risky ? risk.rules : undefined };
+    } else if (risk.risky) {
+      data.moderation = { decision: mod.decision, source: mod.source, markupRisk: risk.rules };
     }
+  } else if (data.title || data.content) {
+    // 管理员编辑不重审，但载荷样式的 markup 仍要留痕：后台被攻破时这是第一现场。
+    screenMarkupRisk(
+      `${rawTitle ?? article.title}\n${rawContent ?? article.content}`,
+      {
+        userId: session.user.id,
+        ip: getClientIP(req),
+        route: `/api/articles/${id}`,
+        kind: "admin_edit_markup_risk",
+      },
+    );
   }
 
   const updated = await prisma.article.update({

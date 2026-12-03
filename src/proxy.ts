@@ -11,6 +11,9 @@
  *
  * 2. **反滥用限速**（PRD v0.3 §8）：API 读请求的 IP 级限速与批量遍历检测。
  *    详见下方 `rateLimitResponse` / `bannedResponse` 注释。
+ *
+ * 3. **CSP**（2026-12-02 XSS 事故）：页面文档下发 nonce 策略，默认 report-only，
+ *    `CSP_ENFORCE=1` 才阻断。见下方 `applyContentSecurityPolicy` 注释。
  */
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
@@ -28,7 +31,77 @@ export default function proxy(request: NextRequest) {
   const isTw = isTwPath(pathname);
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set("x-puer-locale", isTw ? "zh-TW" : "zh-CN");
-  return NextResponse.next({ request: { headers: requestHeaders } });
+  // ⚠️ 顺序不能反：NextResponse.next({request:{headers}}) 在**调用那一刻**就把
+  // requestHeaders 序列化成 x-middleware-request-*；之后再改 requestHeaders
+  // 不会进入渲染流程，Next 也就读不到 nonce（2026-12-03 审查实测）。所以先
+  // 写好请求头，再构造响应，最后往响应上加浏览器可见的 CSP 头。
+  const cspPolicy = applyContentSecurityPolicy(requestHeaders);
+  const response = NextResponse.next({ request: { headers: requestHeaders } });
+  applyCspResponseHeader(response, cspPolicy);
+  return response;
+}
+
+// ══════════════════════════════════════════════════════════════════════
+// CSP（2026-12-02 存储型 XSS 事故后的第二道闸）
+//
+// 写入侧（markup-risk.ts）已经把载荷挡在审核队列里；CSP 的作用是「就算
+// 有一条载荷漏到页面上，浏览器也不执行」。两层互不依赖：漏了写入不代表
+// 执行，执行了也不代表拿到了数据（connect-src 限同源）。
+//
+// 默认 **Report-Only**：先收集真实违规，攒够了再开执行（CSP_ENFORCE=1），
+// 避免一次上线把 Turnstile/第三方脚本打成白屏。
+// ══════════════════════════════════════════════════════════════════════
+
+/**
+ * 生成 nonce 并挂到**请求头**，返回策略串（响应头由调用方在构造完响应后加）。
+ *
+ * 关键细节：Next 只从 **请求头** `Content-Security-Policy` 里解析 nonce 并
+ * 自动加到它产出的 <script>/<style> 上；浏览器只看 **响应头**。所以
+ * report-only 模式下请求头仍用 `Content-Security-Policy`（让 Next 注入
+ * nonce），响应头发 `Content-Security-Policy-Report-Only`（不阻断）。
+ *
+ * 不要加 `'strict-dynamic'`：现代浏览器会因此忽略 `https://challenges.cloudflare.com`
+ * 这类 host-source，Turnstile 的 loader（没有 nonce）在执行模式下会被拦，
+ * 注册直接失效（2026-12-03 审查）。
+ */
+function applyContentSecurityPolicy(requestHeaders: Headers): string {
+  // 只给页面文档发 CSP；API/静态资源已在 matcher 之外。
+  const nonce = Buffer.from(crypto.randomUUID()).toString("base64");
+  const isDev = process.env.NODE_ENV === "development";
+  const policy = [
+    "default-src 'self'",
+    // nonce 注入给 Next 自己的内联脚本；host 白名单留给 Turnstile loader。
+    `script-src 'self' 'nonce-${nonce}' https://challenges.cloudflare.com${isDev ? " 'unsafe-eval'" : ""}`,
+    // 内联 style 属性（进度条宽度、颜色变量）大量存在，这一条不能去 unsafe-inline。
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob: https:",
+    "font-src 'self' data:",
+    "media-src 'self' https: blob:",
+    // 数据外带防线：页面脚本只能打自己的源（XSS 载荷 fetch 到外部域会被拦）。
+    // Turnstile 的校验请求也要放行，否则注册页在 report-only 里持续报违规。
+    "connect-src 'self' https://challenges.cloudflare.com",
+    "frame-src 'self' https://challenges.cloudflare.com",
+    "worker-src 'self' blob:",
+    "manifest-src 'self'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'self'",
+    "frame-ancestors 'self'",
+    `report-uri /api/csp-report`,
+  ].join("; ");
+
+  requestHeaders.set("Content-Security-Policy", policy);
+  requestHeaders.set("x-nonce", nonce);
+  return policy;
+}
+
+/** 浏览器只看响应头；默认 Report-Only，`CSP_ENFORCE=1` 才真正阻断。 */
+function applyCspResponseHeader(response: NextResponse, policy: string) {
+  const enforce = process.env.CSP_ENFORCE === "1";
+  response.headers.set(
+    enforce ? "Content-Security-Policy" : "Content-Security-Policy-Report-Only",
+    policy,
+  );
 }
 
 // ══════════════════════════════════════════════════════════════════════
@@ -233,6 +306,11 @@ export const config = {
     // 页面：设置 locale 头。跳过 Next 内部路由、静态资源、robots、uploads。
     "/((?!_next/|api/|favicon.ico|icon.svg|robots\\.txt|sitemap.*|uploads/).*)",
     // API：走反滥用限速。
-    "/api/:path*",
+    // 例外：/api/csp-report 完全匿名、自带 IP 限速（60/min），且浏览器会
+    // 频繁上报。Next 16 的 proxy 会为**每个命中 matcher 的请求**克隆并缓冲
+    // 请求体（proxyClientMaxBodySize，默认 10MB，见 next-server.js 的
+    // cloneBodyStream），在路由代码执行前就占住内存 —— 把它排除出 matcher，
+    // 路由自己的 16KB 流式上限才真正是进程内的第一道闸（2026-12-03 复核）。
+    "/api/((?!csp-report(?:/|$)).*)",
   ],
 };

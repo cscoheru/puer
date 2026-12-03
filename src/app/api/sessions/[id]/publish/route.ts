@@ -3,6 +3,9 @@ import { prisma } from "@/lib/prisma";
 import { auth } from "@/lib/auth";
 import { screenContent } from "@/lib/moderation";
 import { sanitizeHtml } from "@/lib/sanitize";
+import { getClientIP } from "@/lib/rate-limit";
+import { screenMarkupRisk } from "@/lib/markup-risk-screen";
+import { requiresNewAccountReview } from "@/lib/new-account-gate";
 
 export const dynamic = "force-dynamic";
 
@@ -54,7 +57,16 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   if (mod.decision === "reject") {
     return Response.json({ error: "内容含违规信息,无法发布" }, { status: 400 });
   }
-  const isPublish = mod.decision === "publish";
+  // 茶会描述也是用户可写内容：结构扫描命中 → 送审，与普通发帖同口径。
+  // 扫原始标题/描述；composed `content` 已消毒，扫它看不到载荷。
+  const risk = screenMarkupRisk(`${session.title}\n${session.description ?? ""}`, {
+    userId: sessionUser.user.id,
+    ip: getClientIP(req),
+    route: `/api/sessions/${id}/publish`,
+  });
+  // 新账号闸门：与主帖/评论同一口径，注册当天的账号发布也先送审。
+  const newAuthor = await requiresNewAccountReview(sessionUser.user.id);
+  const isPublish = mod.decision === "publish" && !risk.risky && !newAuthor;
 
   // R33：论坛首页/版块页/论坛搜索全都只收「有版块」的帖子
   // （`forum-feed-server.ts` 的 `boardId: { not: null }`）。这里原来不写
@@ -78,7 +90,15 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       boardId: board.id,
       moderation: isPublish
         ? undefined
-        : { decision: mod.decision, categories: mod.categories, confidence: mod.confidence, reason: mod.reason, source: mod.source },
+        : {
+            decision: mod.decision,
+            categories: mod.categories,
+            confidence: mod.confidence,
+            reason: mod.reason,
+            source: mod.source,
+            markupRisk: risk.risky ? risk.rules : undefined,
+            newAccountHold: newAuthor || undefined,
+          },
       images: session.images || [],
       authorId: sessionUser.user.id,
       // F0 来源标注：人工发布的茶会帖就是 human。

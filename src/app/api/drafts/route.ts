@@ -6,6 +6,8 @@ import { removeTastingNotesForArticles } from "@/lib/tasting-note-sync";
 import { noteIdFromDraftId } from "@/lib/tea-drafts/id";
 import { sanitizeNoteHtml } from "@/lib/tea-drafts/sanitize";
 import { sanitizeHtml } from "@/lib/sanitize";
+import { getClientIP } from "@/lib/rate-limit";
+import { screenMarkupRisk } from "@/lib/markup-risk-screen";
 import { planVideoSync, validateDraftImages } from "@/lib/tea-drafts/draft-media";
 import { generateSlideshowVideo } from "@/lib/slideshow-video";
 import { deepSeekAdapt, toAdaptSource } from "@/lib/tea-drafts/adapt";
@@ -390,6 +392,19 @@ export async function PUT(req: NextRequest) {
   const data: Record<string, unknown> = {};
   if (title !== undefined) data.title = title;
   if (typeof content === "string") data.content = sanitizeHtml(content);
+  // 管理员写入口同样留痕（不阻断）：载荷样式的 markup 在后台编辑时也应被看见。
+  // 扫描原始入参，不是消毒后的 data.content —— 消毒会抹掉载荷特征。
+  if (typeof content === "string" || title !== undefined) {
+    screenMarkupRisk(
+      `${typeof title === "string" ? title : ""}\n${typeof content === "string" ? content : ""}`,
+      {
+        userId: session.user.id,
+        ip: getClientIP(req),
+        route: "/api/drafts",
+        kind: "admin_edit_markup_risk",
+      },
+    );
+  }
   if (tags !== undefined) data.tags = tags;
   if (!wantsPublish && status !== undefined) {
     // 白名单：直接写 status 只允许归档。`rejected` 必须走 `action: "reject"`

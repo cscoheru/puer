@@ -4,8 +4,13 @@ import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { checkRateLimit, rateLimitKey, getClientIP, LIMIT_REGISTER } from "@/lib/rate-limit";
 import { verifyTurnstile } from "@/lib/verify-turnstile";
+import { logSecurityEvent } from "@/lib/security-events";
 // 密码规则只有一份（注册与自助重置共用）—— src/lib/password-policy.ts
 import { passwordSchema } from "@/lib/password-policy";
+
+/** 同一 IP 24h 内的注册数上限。3 个/小时太松：攻击者能批量囤号，正常用户不会。 */
+const REGISTRATIONS_PER_IP_PER_DAY = 3;
+const REGISTRATION_CLUSTER_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 const registerSchema = z.object({
   username: z
@@ -41,9 +46,44 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "注册失败" }, { status: 400 });
     }
 
-    // Turnstile verification — skip if TURNSTILE_SECRET_KEY not set(向后兼容本地开发)
-    if (data.turnstileToken && !(await verifyTurnstile(data.turnstileToken))) {
-      return NextResponse.json({ error: "验证码验证失败，请刷新后重试" }, { status: 400 });
+    // Turnstile：密钥配了就强制校验（缺 token 直接拒）；未配密钥时保持
+    // verifyTurnstile 的向后兼容行为（本地开发）。
+    if (process.env.TURNSTILE_SECRET_KEY) {
+      if (!data.turnstileToken) {
+        return NextResponse.json({ error: "请先完成人机验证" }, { status: 400 });
+      }
+      if (!(await verifyTurnstile(data.turnstileToken))) {
+        return NextResponse.json({ error: "验证码验证失败，请刷新后重试" }, { status: 400 });
+      }
+    }
+
+    // 同 IP 注册簇检测（2026-12-02 事故：攻击者一个 IP 连开两个号，5 分钟内发载荷）。
+    // ≥2 个 → 记事件（供人工看）；≥3 个/24h → 直接拒绝（正常用户不会一天开三个号）。
+    const since = new Date(Date.now() - REGISTRATION_CLUSTER_WINDOW_MS);
+    const recentFromIp = await prisma.user.count({
+      where: { registrationIp: ip, createdAt: { gte: since } },
+    });
+    if (recentFromIp >= REGISTRATIONS_PER_IP_PER_DAY) {
+      void logSecurityEvent({
+        kind: "register_cluster",
+        severity: "high",
+        ip,
+        route: "/api/auth/register",
+        detail: { recentFromIp, windowHours: 24, action: "rejected" },
+      });
+      return NextResponse.json(
+        { error: "同一网络注册过于频繁，请稍后再试" },
+        { status: 429 },
+      );
+    }
+    if (recentFromIp >= 1) {
+      void logSecurityEvent({
+        kind: "register_cluster",
+        severity: "warn",
+        ip,
+        route: "/api/auth/register",
+        detail: { recentFromIp, windowHours: 24, username: data.username },
+      });
     }
 
     // Check username uniqueness

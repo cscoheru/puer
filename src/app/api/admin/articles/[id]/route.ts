@@ -4,6 +4,8 @@ import { requireAdmin } from "@/lib/admin-auth";
 import { publishArticles } from "@/lib/article-publish";
 import { removeTastingNotesForArticles, syncTastingNoteForArticle } from "@/lib/tasting-note-sync";
 import { sanitizeHtml } from "@/lib/sanitize";
+import { getClientIP } from "@/lib/rate-limit";
+import { screenMarkupRisk } from "@/lib/markup-risk-screen";
 
 export const dynamic = "force-dynamic";
 
@@ -69,6 +71,20 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
   if (typeof body.isEssence === "boolean") data.isEssence = body.isEssence;
   if (typeof body.title === "string" && body.title.trim()) data.title = body.title.trim();
   if (typeof body.content === "string") data.content = sanitizeHtml(body.content);
+
+  // 管理员不重审，但载荷样式的 markup 必须留痕（后台会话被劫持时这是第一现场）。
+  // 扫描原始入参，不是消毒后的 data.content。
+  if (data.title || data.content !== undefined) {
+    screenMarkupRisk(
+      `${typeof body.title === "string" ? body.title : ""}\n${typeof body.content === "string" ? body.content : ""}`,
+      {
+        userId: session.user.id,
+        ip: getClientIP(req),
+        route: `/api/admin/articles/${id}`,
+        kind: "admin_edit_markup_risk",
+      },
+    );
+  }
 
   const article = await prisma.article.update({ where: { id }, data });
 

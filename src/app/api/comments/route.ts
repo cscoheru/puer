@@ -7,6 +7,9 @@ import { checkUserCanPost } from "@/lib/check-mute";
 import { publishCommentEffects } from "@/lib/comment-effects";
 import { checkRateLimit, rateLimitKey, getClientIP, LIMIT_POST } from "@/lib/rate-limit";
 import { screenContent } from "@/lib/moderation";
+import { sanitizeHtml } from "@/lib/sanitize";
+import { screenMarkupRisk } from "@/lib/markup-risk-screen";
+import { requiresNewAccountReview } from "@/lib/new-account-gate";
 import {
   FEED_COMMENT_LIMITS,
   isFeedInlineRepliesEnabled,
@@ -183,7 +186,11 @@ export async function POST(req: NextRequest) {
     if (!validated.ok) {
       return feedError(validated.code, { context: validated.context });
     }
-    const input: FeedCommentInput = validated.value;
+    const input: FeedCommentInput = {
+      ...validated.value,
+      // 写入即消毒：评论正文同样是用户可控 HTML，任何新读取位都可能跳过渲染层消毒。
+      content: sanitizeHtml(validated.value.content),
+    };
     target = "article";
     // Feed replies always answer an existing comment; there is no root composer.
     nested = true;
@@ -202,10 +209,26 @@ export async function POST(req: NextRequest) {
       return feedError("comment.outcome_unknown", { category: "moderation_error" });
     }
     if (mod.decision === "reject") return feedError("comment.moderation_rejected");
-    const isPublish = mod.decision === "publish";
+    // 结构扫描必须扫**原始输入**：消毒器会把载荷削成无害文本，扫消毒后的
+    // 结果等于永远看不到攻击迹象（2026-12-03 审查）。
+    const risk = screenMarkupRisk(validated.value.content, {
+      userId: session.user.id,
+      ip,
+      route: "/api/comments",
+    });
+    const newAuthor = await requiresNewAccountReview(session.user.id);
+    const isPublish = mod.decision === "publish" && !risk.risky && !newAuthor;
     const moderation = isPublish
       ? undefined
-      : { decision: mod.decision, categories: mod.categories, confidence: mod.confidence, reason: mod.reason, source: mod.source };
+      : {
+          decision: mod.decision,
+          categories: mod.categories,
+          confidence: mod.confidence,
+          reason: mod.reason,
+          source: mod.source,
+          markupRisk: risk.risky ? risk.rules : undefined,
+          newAccountHold: newAuthor || undefined,
+        };
 
     let created: Awaited<ReturnType<typeof createFeedCommentWithVisibleParent>>;
     try {
@@ -352,13 +375,22 @@ export async function POST(req: NextRequest) {
   if (mod.decision === "reject") {
     return fail("comment.moderation_rejected", 400, "内容含违规信息,无法发布");
   }
-  const isPublish = mod.decision === "publish";
+  // 写入即消毒 + 结构扫描（与主帖同一口径，见 /api/articles）。
+  // 扫描对象是原始输入，消毒只用于落库 —— 顺序反了就看不到载荷。
+  const safeContent = sanitizeHtml(content.trim());
+  const risk = screenMarkupRisk(content.trim(), {
+    userId: session.user.id,
+    ip,
+    route: "/api/comments",
+  });
+  const newAuthor = await requiresNewAccountReview(session.user.id);
+  const isPublish = mod.decision === "publish" && !risk.risky && !newAuthor;
 
   const comment = await prisma.comment.create({
     data: {
       ...(articleId ? { articleId } : {}),
       ...(tastingNoteId ? { tastingNoteId } : {}),
-      content: content.trim(),
+      content: safeContent,
       images: images || [],
       parentId: parentId || null,
       authorId: session.user.id,
@@ -369,7 +401,15 @@ export async function POST(req: NextRequest) {
       // 内联字面量:满足 Prisma Json 字段的索引签名要求
       moderation: isPublish
         ? undefined
-        : { decision: mod.decision, categories: mod.categories, confidence: mod.confidence, reason: mod.reason, source: mod.source },
+        : {
+            decision: mod.decision,
+            categories: mod.categories,
+            confidence: mod.confidence,
+            reason: mod.reason,
+            source: mod.source,
+            markupRisk: risk.risky ? risk.rules : undefined,
+            newAccountHold: newAuthor || undefined,
+          },
     },
     include: {
       author: { select: { id: true, username: true, avatar: true, level: true } },
